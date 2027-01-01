@@ -1,0 +1,5 @@
+--- a/crates/runtime-desktop/src/settings.rs
++++ b/crates/runtime-desktop/src/settings.rs
+@@ -84 +84 @@
+-const SECTION_TEXT: &CStr = c"Sunbird Settings";
++const SECTION_TEXT: &CStr = c"Pōwehi Settings";

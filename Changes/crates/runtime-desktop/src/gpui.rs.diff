@@ -1,0 +1,7 @@
+--- a/crates/runtime-desktop/src/gpui.rs
++++ b/crates/runtime-desktop/src/gpui.rs
+@@ -60,0 +61 @@
++mod cloudz;
+@@ -571 +572 @@
+-         Self::General => "Sunbird",
++         Self::General => cloudz::PRODUCT,

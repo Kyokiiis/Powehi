@@ -1,0 +1,12 @@
+--- a/crates/runtime-desktop/src/app_icon.rs
++++ b/crates/runtime-desktop/src/app_icon.rs
+@@ -38 +38 @@
+-   title:      "Choose an App Icon (.png)",
++   title:      "Pōwehi · Choose an app icon (.png)",
+@@ -99,2 +99 @@
+-      "A PNG you choose shows on the shortcuts that start Sunbird at once, and on the taskbar once \
+-       Discord starts again."
++      "Your Pōwehi shortcut icon changes immediately. The taskbar updates the next time Discord opens."
+@@ -157 +156 @@
+-      .map_err(|err| format!("Sunbird cannot draw that PNG: {err}"))?;
++      .map_err(|err| format!("Pōwehi cannot display this PNG. {err}"))?;

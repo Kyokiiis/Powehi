@@ -1,0 +1,4 @@
+# Preserve the exact original bytes and hashes of this source archive.
+* -text
+*.png binary
+*.diff linguist-language=Diff

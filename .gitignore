@@ -1,0 +1,23 @@
+# Private working state and test output
+/History/
+/Evidence/
+/Preview.html
+/target/
+/dist/
+/node_modules/
+**/__pycache__/
+*.pyc
+*.pyo
+*.exe
+*.dll
+*.pdb
+*.zip
+*.msi
+*.key
+*.pem
+*.pfx
+*.log
+.env
+.env.*
+Thumbs.db
+.DS_Store

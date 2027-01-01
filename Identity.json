@@ -1,0 +1,14 @@
+{
+  "displayName": "Pōwehi",
+  "credit": "Modified by Cloudz Softworks",
+  "upstream": "Sunbird",
+  "publisherIcon": "CloudzSoftworksIcon.png",
+  "publisherIconSHA256": "c3a1f793de5d5425dba057106f5893cd471cc30ab97a4fc86e369ae7fd23524c",
+  "productIcon": "Powehi.png",
+  "productIconSHA256": "0e1db862f1988ce6ad7f907ba59c6f8d999d0f38cfc70756c39d6013d141b414",
+  "version": "0.9.0",
+  "sourceCommit": "b0b1c56af6d7c29420aead0377376f0e408c689f",
+  "firstModified": "2027-01-01",
+  "lastModified": "2027-01-01",
+  "scope": "local-source-only"
+}
