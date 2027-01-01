@@ -1,4 +1,7 @@
-//! Tells the user when the site ships a newer Phoenix Unlock: a newer loader,
+//! On Windows, report Pōwehi's latest published GitHub release. Release tags
+//! and the runtime's timestamped build identifiers are separate values.
+//!
+//! The original site protocol describes a newer loader
 //! or plugin bundles that differ from the installed ones. The site publishes
 //! both in `version.json` (`web/tools/bundle-plugins.ts`).
 //!
@@ -43,18 +46,15 @@ use crate::{
 };
 /// This build's version, `<UTC commit date>-<short hash>` (`build.rs`).
 pub const VERSION: &str = env!("PHOENIX_VERSION");
-pub const SITE: &str = "https://sunbird.tools/";
-/// The stable channel's assets. Every channel's URL is built from this by
-/// [`Channel::assets`]; use [`assets`] for the running install's.
-pub const ASSETS: &str = "https://assets.sunbird.tools/";
-/// The released Windows launchers. Google Safe Browsing flagged the whole site
-/// for serving them unsigned, so GitHub serves them until they are signed.
-pub const RELEASES: &str = "https://github.com/sunbird-tools/sunbird/releases/latest/download/";
-/// The worker serves `web/discord.json` from main between site releases.
-/// Stable reads it until its archive holds a `discord.json`
-/// ([`discord_builds`]), and stable phones always do
-/// ([`Channel::android_builds`]).
-pub const DISCORD_BUILDS: &str = "https://update.sunbird.tools/discord.json";
+pub const SITE: &str = "https://github.com/Kyokiiis/Powehi";
+pub const RELEASES: &str = "https://github.com/Kyokiiis/Powehi/releases/latest/download/";
+/// Only the source tree has nested paths such as plugins/ and prerelease/.
+pub const ASSETS: &str = "https://raw.githubusercontent.com/Kyokiiis/Powehi/main/web/";
+const PRERELEASE: &str = "https://github.com/Kyokiiis/Powehi/releases/download/prerelease-build/";
+const LATEST_RELEASE: &str = "https://api.github.com/repos/Kyokiiis/Powehi/releases/latest";
+/// Stable compatibility metadata is tracked separately from release versions.
+pub const DISCORD_BUILDS: &str =
+   "https://raw.githubusercontent.com/Kyokiiis/Powehi/main/web/discord.json";
 
 /// Where `bundle-plugins.ts` reads the version from the loader the site ships.
 #[used]
@@ -113,7 +113,11 @@ impl Channel {
    /// came from.
    #[must_use]
    pub fn discord_builds(self) -> String {
-      format!("{}discord.json", self.assets())
+      let release = match self {
+         Self::Stable => RELEASES,
+         Self::Prerelease => PRERELEASE,
+      };
+      format!("{release}discord.json")
    }
 
    /// Where the channel's phones find the Android build to update Discord
@@ -946,6 +950,12 @@ fn needs_newer_loader(name: &str, wasm: bool, crc: u32) -> bool {
 /// Asks the site on this thread, for callers that act on the answer right
 /// away. `Ok(None)` means up to date.
 pub fn check_blocking() -> Result<Option<Update>, String> {
+   // Recovery expects an installable update. A source tag cannot establish
+   // that the current installation is compatible or up to date.
+   if cfg!(windows) {
+      let tag = latest_release()?;
+      return Err(format!("Pōwehi {tag} is published on GitHub. Recovery requires manual review."));
+   }
    query()
 }
 
@@ -1020,6 +1030,75 @@ pub fn download_loader(
    Ok(bytes)
 }
 
+/// GitHub's release object is informational. Do not treat it as an install
+/// manifest or accept links from the release description.
+#[derive(serde::Deserialize)]
+struct GithubRelease {
+   tag_name:   String,
+   html_url:   String,
+   draft:      bool,
+   prerelease: bool,
+}
+
+impl GithubRelease {
+   fn tag(self) -> Result<String, String> {
+      let tag = self.tag_name;
+      if self.draft
+         || self.prerelease
+         || tag.len() > 64
+         || !tag.bytes().any(|b| b.is_ascii_digit())
+         || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
+         || self.html_url != format!("{SITE}/releases/tag/{tag}")
+      {
+         return Err("Invalid Pōwehi release metadata.".to_owned());
+      }
+      Ok(tag)
+   }
+}
+
+fn latest_release() -> Result<String, String> {
+   let body = crate::fetch::get_with(
+      LATEST_RELEASE,
+      vec![
+         ("Accept".to_owned(), "application/vnd.github+json".to_owned()),
+         ("User-Agent".to_owned(), "GitHub-Release-Check".to_owned()),
+      ],
+   )
+   .map_err(|err| err.reason())?;
+   serde_json::from_slice::<GithubRelease>(&body)
+      .map_err(|_| "GitHub did not return release metadata.".to_owned())?
+      .tag()
+}
+
+/// Remember the last tag seen, separately from the installed build. A new
+/// release can be published without any Windows artifacts.
+fn report_release(slot: Slot, manual: bool) {
+   let tag = match latest_release() {
+      Ok(tag) => tag,
+      Err(err) => {
+         let message = format!("Pōwehi release check failed: {err}");
+         if manual {
+            crate::toast(&message);
+         }
+         slot.finish(Some(message));
+         return;
+      }
+   };
+   let changed = crate::state().is_some_and(|state| {
+      let path = state.home.join("powehi-release-seen.txt");
+      let previous = fs::read_to_string(&path).ok();
+      if let Err(err) = atomic_file::write_if_changed(&path, tag.as_bytes()) {
+         log::warn!("Could not save the last Pōwehi release tag: {err}");
+      }
+      previous.is_some_and(|old| old.trim() != tag)
+   });
+   let line = format!("Latest stable Pōwehi release: {tag}");
+   if manual || changed {
+      crate::toast(&line);
+   }
+   slot.finish(Some(format!("{line} · Running build: {VERSION}")));
+}
+
 /// Asks the site in the background. Failures (offline) are only logged.
 pub fn check() {
    thread::spawn(check_and_notify);
@@ -1068,6 +1147,12 @@ pub fn check_and_apply_plugins() {
 }
 
 fn check_and_notify_with(apply_plugins: bool) {
+   if cfg!(windows) {
+      if let Some(slot) = begin("Checking Pōwehi releases...") {
+         report_release(slot, false);
+      }
+      return;
+   }
    let Ok(Some(update)) = query_logged() else {
       return;
    };
@@ -1099,6 +1184,10 @@ pub fn check_now() {
       return;
    };
    thread::spawn(move || {
+      if cfg!(windows) {
+         report_release(slot, true);
+         return;
+      }
       match query_logged() {
          Ok(Some(update)) => {
             drop(slot);
@@ -1136,6 +1225,10 @@ pub fn check_now() {
 /// Updates changed plugins over-the-air first (hot-reloading them live), then
 /// runs the in-app APK self-updater if a newer loader is available.
 pub fn apply() {
+   if cfg!(windows) {
+      check_now();
+      return;
+   }
    let Some(slot) = begin("Checking for updates...") else {
       log::info!("update apply: already running");
       crate::toast("Update already in progress...");
@@ -1828,6 +1921,26 @@ mod tests {
    }
 
    #[test]
+   fn public_release_tags_must_belong_to_powehi() {
+      let sample = |tag: &str| GithubRelease {
+         tag_name: tag.to_owned(),
+         html_url: format!("https://github.com/Kyokiiis/Powehi/releases/tag/{tag}"),
+         draft: false,
+         prerelease: false,
+      };
+      assert_eq!(sample("v.0.01").tag().unwrap(), "v.0.01");
+      assert_eq!(sample("v1.12.0").tag().unwrap(), "v1.12.0");
+      for tag in ["", "v2/old", "../v1", "v1\nfoo", "unversioned"] {
+         assert!(sample(tag).tag().is_err());
+      }
+      let mut wrong = sample("v1");
+      wrong.html_url = wrong.html_url.replace("Kyokiiis", "other");
+      assert!(wrong.tag().is_err());
+      assert!(GithubRelease { draft: true, ..sample("v2") }.tag().is_err());
+      assert!(GithubRelease { prerelease: true, ..sample("v2") }.tag().is_err());
+   }
+
+   #[test]
    fn reads_and_writes_the_channel() {
       assert_eq!(Channel::from_conf(""), Channel::Stable);
       assert_eq!(
@@ -1853,7 +1966,7 @@ mod tests {
       assert_eq!(Channel::Stable.assets(), ASSETS);
       assert_eq!(
          Channel::Prerelease.assets(),
-         "https://assets.sunbird.tools/prerelease/"
+         "https://raw.githubusercontent.com/Kyokiiis/Powehi/main/web/prerelease/"
       );
    }
 
@@ -1874,16 +1987,16 @@ mod tests {
       use crate::fetch::FetchError;
       assert_eq!(
          Channel::Stable.discord_builds(),
-         "https://assets.sunbird.tools/discord.json"
+         "https://github.com/Kyokiiis/Powehi/releases/latest/download/discord.json"
       );
       assert_eq!(
          Channel::Prerelease.discord_builds(),
-         "https://assets.sunbird.tools/prerelease/discord.json"
+         "https://github.com/Kyokiiis/Powehi/releases/download/prerelease-build/discord.json"
       );
       assert_eq!(Channel::Stable.android_builds(), DISCORD_BUILDS);
       assert_eq!(
          Channel::Prerelease.android_builds(),
-         "https://assets.sunbird.tools/prerelease/discord.json"
+         "https://github.com/Kyokiiis/Powehi/releases/download/prerelease-build/discord.json"
       );
       let asked = Mutex::new(Vec::new());
       // A site that answers `missing` with `status` and every other URL with
@@ -1915,7 +2028,7 @@ mod tests {
          assert_eq!(take(), [url]);
       }
       // Stable's archive from before it had one.
-      let stable_url: &'static str = "https://assets.sunbird.tools/discord.json";
+      let stable_url = "https://github.com/Kyokiiis/Powehi/releases/latest/download/discord.json";
       assert_eq!(
          discord_builds_with(Channel::Stable, site(stable_url, 404)).unwrap(),
          DISCORD_BUILDS.as_bytes()
@@ -1924,7 +2037,8 @@ mod tests {
       // Only a missing copy falls back, and only on stable.
       assert!(discord_builds_with(Channel::Stable, site(stable_url, 503)).is_err());
       assert_eq!(take(), [stable]);
-      let prerelease_url: &'static str = "https://assets.sunbird.tools/prerelease/discord.json";
+      let prerelease_url =
+         "https://github.com/Kyokiiis/Powehi/releases/download/prerelease-build/discord.json";
       assert!(discord_builds_with(Channel::Prerelease, site(prerelease_url, 404)).is_err());
       assert_eq!(take(), [prerelease]);
    }

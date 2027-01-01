@@ -8,11 +8,9 @@
 //! code. Quit Discord first: a second instance hands off to the running one
 //! and exits.
 //!
-//! Without a DLL argument it installs itself to `%LOCALAPPDATA%\Sunbird` with
-//! Start Menu and Desktop shortcuts, and fetches the site's newest
-//! `phoenix.dll` there before each launch, replacing itself first when the
-//! site ships a newer launcher. Discord's own files stay untouched, so its
-//! updates never undo Sunbird. `--uninstall` removes both.
+//! `--check-updates` reads the latest public Pōwehi release and exits without
+//! installing files or starting Discord. The normal Windows startup uses
+//! the local installation. GitHub release metadata is informational only.
 //!
 //! `--channel <stable|prerelease>`, or `SUNBIRD_CHANNEL`, saves the update
 //! channel in `launcher.conf` before the download, so an install whose
@@ -109,14 +107,12 @@ mod windows {
    } else {
       "sunbird-windows-x86_64.exe"
    };
-   const SITE: &str = "https://assets.sunbird.tools";
-   /// The released launchers. Google Safe Browsing flagged the whole site for
-   /// serving them unsigned, so GitHub serves them until they are signed. A
-   /// release also carries `version.json` and the Windows loaders, for a
-   /// network whose DNS or web filter answers in the site's place.
-   const RELEASES: &str = "https://github.com/sunbird-tools/sunbird/releases/latest/download";
-   /// Every release's assets, in a folder named after its tag.
-   const TAGGED: &str = "https://github.com/sunbird-tools/sunbird/releases/download";
+   /// Pōwehi's tracked compatibility data lives under web/ on main.
+   const SITE: &str = "https://raw.githubusercontent.com/Kyokiiis/Powehi/main/web";
+   const RELEASES: &str = "https://github.com/Kyokiiis/Powehi/releases/latest/download";
+   const TAGGED: &str = "https://github.com/Kyokiiis/Powehi/releases/download";
+   const LATEST_RELEASE: &str = "https://api.github.com/repos/Kyokiiis/Powehi/releases/latest";
+   const RELEASE_PAGE: &str = "https://github.com/Kyokiiis/Powehi/releases/tag/";
    const LOADER_ASSET: &str = if cfg!(target_arch = "aarch64") {
       "phoenix-windows-aarch64.dll"
    } else {
@@ -197,9 +193,40 @@ mod windows {
       fn SendMessageW(window: Handle, message: u32, wparam: usize, lparam: isize) -> isize;
    }
 
-   /// Where the site serves `version.json` and the loaders. `SUNBIRD_SITE`
-   /// points it at a local server for testing; anything else must be https,
-   /// since what it serves is loaded into Discord.
+   /// The launcher has no JSON dependency. Only display a bounded tag from
+   /// the expected GitHub release page, never arbitrary release notes.
+   fn release_tag(body: &str) -> Option<&str> {
+      let tag = json_strings(body, "\"tag_name\"").next()?;
+      (tag.len() <= 64
+         && tag.bytes().any(|b| b.is_ascii_digit())
+         && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
+         && json_strings(body, "\"html_url\"")
+            .any(|url| url.strip_prefix(RELEASE_PAGE) == Some(tag)))
+         .then_some(tag)
+   }
+
+   // Only unescaped tag names and exact GitHub URLs are used for display.
+   fn json_strings<'a>(body: &'a str, key: &'static str) -> impl Iterator<Item = &'a str> {
+      body.split(key).skip(1).filter_map(|rest| {
+         let value = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+         let (text, suffix) = value.split_once('"')?;
+         (!text.contains('\\') && suffix.trim_start().starts_with([',', '}'])).then_some(text)
+      })
+   }
+
+   fn latest_release() -> misstep::Result<String> {
+      let body = crate::http::text(LATEST_RELEASE, Duration::from_secs(10))?;
+      let tag = release_tag(&body).context("GitHub did not return a valid Pōwehi release.")?;
+      let manifest = format!("{TAGGED}/{tag}/version.json");
+      let status = if json_strings(&body, "\"browser_download_url\"").any(|url| url == manifest) {
+         format!("Manifest listed at {RELEASES}/version.json")
+      } else {
+         "No version.json is attached to this release.".to_owned()
+      };
+      Ok(format!("Latest Pōwehi release: {tag}\n\n{status}\n{RELEASE_PAGE}{tag}"))
+   }
+
+   /// An explicit test site must use HTTPS except on loopback.
    fn site() -> misstep::Result<String> {
       let site = env::var("SUNBIRD_SITE").unwrap_or_else(|_| SITE.to_owned());
       if !site_allowed(&site) {
@@ -982,10 +1009,6 @@ mod windows {
       closed:   AtomicBool,
    }
 
-   /// Set once the user cancels a progress dialog, so nothing downloads again
-   /// from another source after it.
-   static CANCELED: AtomicBool = AtomicBool::new(false);
-
    /// Runs `work` on another thread under a task dialog with a progress bar
    /// and Cancel. `None` when the user canceled, which `work` sees in its
    /// `Progress`. Without the task dialog it waits for `work` unseen.
@@ -1011,7 +1034,6 @@ mod windows {
             show_progress(instruction, opening, &watch) && !watch.closed.load(Ordering::Acquire);
          if canceled {
             state.cancel.store(true, Ordering::Relaxed);
-            CANCELED.store(true, Ordering::Relaxed);
          }
          let result = worker
             .join()
@@ -1185,14 +1207,29 @@ mod windows {
       text
    }
 
+   fn check_only(args: &[OsString]) -> misstep::Result<bool> {
+      if !args.iter().take_while(|v| *v != "--").any(|v| v == "--check-updates") {
+         return Ok(false);
+      }
+      if args.len() != 1 {
+         misstep::bail!("Use --check-updates by itself.");
+      }
+      Ok(true)
+   }
+
    pub fn run() -> misstep::Result<()> {
+      let args: Vec<_> = env::args_os().skip(1).collect();
+      if check_only(&args)? {
+         inform(&latest_release()?);
+         return Ok(());
+      }
       let local = env::var_os("LOCALAPPDATA")
          .filter(|dir| !dir.is_empty())
          .map(PathBuf::from)
          .context("Windows didn't say where your AppData folder is (LOCALAPPDATA is unset).")?;
       let home = local.join("Sunbird");
       let (self_updated, channel_var) = take_env();
-      let launch_args = parse_args(env::args_os().skip(1))?;
+      let launch_args = parse_args(args.into_iter())?;
       if let Some(pid) = launch_args.pid {
          wait_for_exit(pid, Duration::from_secs(15))
             .context("Sunbird couldn't wait for Discord to close. Quit Discord and try again.")?;
@@ -1208,6 +1245,10 @@ mod windows {
          return reinstall_discord(&local, &home, asked);
       }
       let explicit = launch_args.dll;
+      if explicit.is_none() && site()? == SITE && !home.join("phoenix.dll").is_file() {
+         let status = latest_release().unwrap_or_else(|_| "GitHub is unavailable.".to_owned());
+         misstep::bail!("No local Pōwehi installation was found.\n\n{status}");
+      }
       let args = launch_args.forwarded;
       let no_runtime = launch_args.no_runtime;
       let installing =
@@ -1579,15 +1620,8 @@ mod windows {
       check(unsafe { QueueUserAPC(load, info.thread, remote as usize) } != 0)
    }
 
-   /// Copies this launcher into `home`, adds its shortcuts once, and brings
-   /// the launcher and `phoenix.dll` up to the site's versions, read from the
-   /// latest GitHub release when the site can't be reached. A failed update
-   /// keeps what is already there, so Sunbird still starts offline.
-   /// `None` when a newer launcher took over the start. A loader from another
-   /// channel than the one `asked` or saved is replaced even with updates off,
-   /// and a Discord build in `app` the newest loader no longer runs on gets
-   /// the one the site keeps for it. One older than the channel's pin keeps
-   /// a loader that downloads that pin until it is staged.
+   /// Keep GitHub's release information separate from the legacy install
+   /// manifest. An explicit test site keeps its original directory layout.
    fn install(
       local: &Path,
       home: &Path,
@@ -1595,6 +1629,8 @@ mod windows {
       self_updated: bool,
       asked: Option<Channel>,
    ) -> misstep::Result<Option<PathBuf>> {
+      let root = site()?;
+      let dll = home.join("phoenix.dll");
       let channel = channel(local, app, asked)?;
       fs::create_dir_all(home)?;
       let launcher = home.join("sunbird.exe");
@@ -1623,7 +1659,11 @@ mod windows {
       if saved_app(home).as_deref() == Some(app) {
          let _ = crate::shortcuts::route(app, &launcher);
       }
-      let dll = home.join("phoenix.dll");
+      // The runtime owns the automatic GitHub check. An offline launch of
+      // an existing installation should not wait for a second network call.
+      if root == SITE {
+         return Ok(Some(dll));
+      }
       let auto = auto_update(local, app);
       let installed = fs::read_to_string(home.join("version.txt")).unwrap_or_default();
       // A missing stamp names no channel, so the DLL beside it is replaced.
@@ -1662,10 +1702,7 @@ mod windows {
                && installed.trim() != version
                && crate::channel::root(app).is_none()
                && fetches_discord(&dll)
-               && let Some(pin) = origin
-                  .site
-                  .as_deref()
-                  .and_then(|site| waiting_for(site, build.as_deref()))
+               && let Some(pin) = waiting_for(&origin.site, build.as_deref())
             {
                println!("keeping {} until Discord {pin} is staged", installed.trim());
                return Ok(true);
@@ -1679,17 +1716,7 @@ mod windows {
          };
          update(&source, home, &dll).map(|()| true)
       };
-      let updated = site().and_then(|root| {
-         refresh(&Origin::site(&root, channel)).or_else(|err| {
-            // A filter that answers for the site usually lets GitHub through.
-            // The site's own error is the one worth showing.
-            if root == SITE && channel == Channel::Stable && !CANCELED.load(Ordering::Relaxed) {
-               refresh(&Origin::releases()).map_err(|_| err)
-            } else {
-               Err(err)
-            }
-         })
-      });
+      let updated = refresh(&Origin::site(&root, channel));
       match updated {
          Ok(false) => Ok(None),
          Err(err) if !dll.is_file() => {
@@ -1837,8 +1864,7 @@ mod windows {
          .is_some_and(|(a, b)| a == b)
    }
 
-   /// Where a start downloads from: the channel's site, or the latest GitHub
-   /// release when the site can't be reached.
+   /// Layout for an explicitly configured test site.
    struct Origin {
       manifest: String,
       /// The newest launcher.
@@ -1847,8 +1873,7 @@ mod windows {
       loader:   String,
       /// Holds one folder of loaders per release, for older Discord builds.
       kept:     String,
-      /// The channel's site, which alone serves `discord.json`.
-      site:     Option<String>,
+      site:     String,
    }
 
    impl Origin {
@@ -1856,29 +1881,11 @@ mod windows {
          let site = channel.base(root);
          Self {
             manifest: format!("{site}/version.json"),
-            // A local test site serves its own launcher.
-            launcher: if site == SITE {
-               format!("{RELEASES}/{LAUNCHER_ASSET}")
-            } else {
-               format!("{site}/plugins/{LAUNCHER_ASSET}")
-            },
+            launcher: format!("{site}/plugins/{LAUNCHER_ASSET}"),
             loader:   format!("{site}/plugins/{LOADER_ASSET}"),
             // Both channels' site keeps them at its root.
             kept:     format!("{root}/loaders"),
-            site:     Some(site),
-         }
-      }
-
-      /// Stable's files as the latest release carries them. Prerelease builds
-      /// are never the latest release, and a release from before it carried
-      /// loaders has none for an older Discord build.
-      fn releases() -> Self {
-         Self {
-            manifest: format!("{RELEASES}/version.json"),
-            launcher: format!("{RELEASES}/{LAUNCHER_ASSET}"),
-            loader:   format!("{RELEASES}/{LOADER_ASSET}"),
-            kept:     TAGGED.to_owned(),
-            site:     None,
+            site,
          }
       }
    }
@@ -2079,7 +2086,34 @@ mod windows {
       }
 
       #[test]
-      fn releases_carry_what_the_site_serves() {
+      fn checking_alone_never_mixes_with_install_or_uninstall() {
+         use std::ffi::OsString;
+
+         let check = |args: &[&str]| {
+            super::check_only(&args.iter().map(OsString::from).collect::<Vec<_>>())
+         };
+         assert!(check(&["--check-updates"]).unwrap());
+         assert!(check(&["--uninstall", "--check-updates"]).is_err());
+         assert!(check(&["--check-updates", "--install-discord"]).is_err());
+         assert!(!check(&["--", "--check-updates"]).unwrap());
+         assert!(!check(&[]).unwrap());
+      }
+
+      #[test]
+      fn powehi_release_tags_are_for_display_only() {
+         let page = "https://github.com/Kyokiiis/Powehi/releases/tag/";
+         let sample = |tag: &str| {
+            format!(r#"{{"html_url":"{page}{tag}", "tag_name": "{tag}"}}"#)
+         };
+         assert_eq!(super::release_tag(&sample("v.0.01")), Some("v.0.01"));
+         assert_eq!(super::release_tag(&sample("v1.10.0")), Some("v1.10.0"));
+         assert_eq!(super::release_tag(&sample("../v1")), None);
+         assert_eq!(super::release_tag(&sample("v1").replace("Powehi", "other")), None);
+         assert_eq!(super::release_tag(r#"{"message":"Not Found"}"#), None);
+      }
+
+      #[test]
+      fn test_sites_keep_their_directory_layout() {
          use super::{
             Channel,
             Origin,
@@ -2087,35 +2121,15 @@ mod windows {
 
          const DLL: &str = super::LOADER_ASSET;
          const EXE: &str = super::LAUNCHER_ASSET;
-         const LATEST: &str = "https://github.com/sunbird-tools/sunbird/releases/latest/download";
-
-         let stable = Origin::site(super::SITE, Channel::Stable);
-         assert_eq!(stable.manifest, "https://assets.sunbird.tools/version.json");
-         assert_eq!(stable.launcher, format!("{LATEST}/{EXE}"));
-         assert_eq!(stable.loader, format!("https://assets.sunbird.tools/plugins/{DLL}"));
-         assert_eq!(stable.kept, "https://assets.sunbird.tools/loaders");
-         assert_eq!(stable.site.as_deref(), Some(super::SITE));
-
-         let pre = Origin::site(super::SITE, Channel::Prerelease);
-         assert_eq!(pre.manifest, "https://assets.sunbird.tools/prerelease/version.json");
-         assert_eq!(
-            pre.launcher,
-            format!("https://assets.sunbird.tools/prerelease/plugins/{EXE}")
-         );
-         assert_eq!(pre.kept, stable.kept);
-
-         let local = Origin::site("http://127.0.0.1:8080", Channel::Stable);
-         assert_eq!(local.launcher, format!("http://127.0.0.1:8080/plugins/{EXE}"));
-
-         let releases = Origin::releases();
-         assert_eq!(releases.manifest, format!("{LATEST}/version.json"));
-         assert_eq!(releases.launcher, stable.launcher);
-         assert_eq!(releases.loader, format!("{LATEST}/{DLL}"));
-         assert_eq!(
-            format!("{}/v0.8.1/{DLL}", releases.kept),
-            format!("https://github.com/sunbird-tools/sunbird/releases/download/v0.8.1/{DLL}")
-         );
-         assert_eq!(releases.site, None);
+         const ROOT: &str = "http://127.0.0.1:8080";
+         for (channel, path) in [(Channel::Stable, ""), (Channel::Prerelease, "/prerelease")] {
+            let origin = Origin::site(ROOT, channel);
+            assert_eq!(origin.manifest, format!("{ROOT}{path}/version.json"));
+            assert_eq!(origin.launcher, format!("{ROOT}{path}/plugins/{EXE}"));
+            assert_eq!(origin.loader, format!("{ROOT}{path}/plugins/{DLL}"));
+            assert_eq!(origin.kept, format!("{ROOT}/loaders"));
+            assert_eq!(origin.site, format!("{ROOT}{path}"));
+         }
       }
 
       #[test]
@@ -2388,7 +2402,7 @@ mod windows {
       #[test]
       fn allows_https_or_localhost_sites() {
          for ok in [
-            "https://assets.sunbird.tools",
+            super::SITE,
             "http://127.0.0.1:8765",
             "http://localhost",
             "http://localhost/x",
@@ -2396,7 +2410,7 @@ mod windows {
             assert!(super::site_allowed(ok), "{ok}");
          }
          for bad in [
-            "http://assets.sunbird.tools",
+            "http://github.com/Kyokiiis/Powehi",
             "http://localhost.evil.com",
             "http://127.0.0.1.evil.com",
             "ftp://x",
