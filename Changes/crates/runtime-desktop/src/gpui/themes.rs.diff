@@ -1,5 +1,0 @@
---- a/crates/runtime-desktop/src/gpui/themes.rs
-+++ b/crates/runtime-desktop/src/gpui/themes.rs
-@@ -927 +927 @@
--      "One theme shows at a time. Turning it off brings back Discord's colors.",
-+      "Choose one theme for Pōwehi. Turn it off to restore Discord’s colors.",

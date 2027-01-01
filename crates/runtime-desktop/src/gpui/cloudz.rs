@@ -7,10 +7,10 @@ use super::{Builder, POSITION_ABSOLUTE, RawDiv, gpui_px};
 #[path = "cloudz_ink.rs"]
 mod ink;
 
-pub(super) const PRODUCT: &str = "@@NAME@@";
+pub(super) const PRODUCT: &str = "Pōwehi";
 const CREDIT: &str = "Modified by Cloudz Softworks";
-const SPIRAL: &[u8] = include_bytes!("../../../../.private-identity/Powehi.png");
-const CLOUD: &[u8] = include_bytes!("../../../../.private-identity/CloudzSoftworksIcon.png");
+const SPIRAL: &[u8] = include_bytes!("../../../../docs/powehi/Powehi.png");
+const CLOUD: &[u8] = include_bytes!("../../../../docs/powehi/CloudzSoftworksIcon.png");
 static PRODUCT_INK: OnceLock<Vec<ink::Ink>> = OnceLock::new();
 static PUBLISHER_INK: OnceLock<Vec<ink::Ink>> = OnceLock::new();
 
@@ -86,5 +86,5 @@ pub(super) fn identity(b: &Builder, counts: &str) -> RawDiv {
 pub(super) fn about(b: &Builder, release: &str) -> RawDiv {
     let row = b.card(8.0, 16.0, 8.0, 0.20);
     let info = format!("{CREDIT}\nBased on Sunbird {release} · EUPL 1.2");
-    b.push_div(row, b.text_block("@@NAME@@ · Private desktop edition", &info))
+    b.push_div(row, b.text_block("Pōwehi · Private desktop edition", &info))
 }

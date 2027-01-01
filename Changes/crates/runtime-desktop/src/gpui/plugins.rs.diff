@@ -1,5 +1,0 @@
---- a/crates/runtime-desktop/src/gpui/plugins.rs
-+++ b/crates/runtime-desktop/src/gpui/plugins.rs
-@@ -78 +78 @@
--      "Open Plugin Catalog to install plugins."
-+      "No plugins installed in Pōwehi. Browse the catalog when you are ready."

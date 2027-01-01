@@ -1,5 +1,0 @@
---- a/crates/ui-desktop/src/windows.rs
-+++ b/crates/ui-desktop/src/windows.rs
-@@ -475 +475 @@
--   fill_wide(&mut nid.sz_tip, "Sunbird — Click for DevTools");
-+   fill_wide(&mut nid.sz_tip, "Pōwehi · Cloudz Softworks — Open DevTools");
