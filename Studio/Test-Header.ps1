@@ -35,5 +35,6 @@ try{
     $result|ForEach-Object {$_.ToString()}
     if($status -ne 0){throw 'The Settings checks failed.'}
     $preamble="Local Rust header tests "+[DateTime]::UtcNow.ToString("s")+"Z"+[Environment]::NewLine+"Production cloudz.rs and cloudz_ink.rs. Test layout adapter. PNG alpha from System.Drawing. No Phoenix runtime or third-party launcher executed."+[Environment]::NewLine
-    [IO.File]::WriteAllText((Join-Path $base 'Evidence\Settings-view-results.txt'),$preamble+($result -join [Environment]::NewLine),[Text.UTF8Encoding]::new($false))
+    $reports=[IO.Directory]::CreateDirectory((Join-Path $base 'Evidence'))
+    [IO.File]::WriteAllText((Join-Path $reports.FullName 'Settings-view-results.txt'),$preamble+($result -join [Environment]::NewLine),[Text.UTF8Encoding]::new($false))
 } finally {$env:Path=$originalPath}

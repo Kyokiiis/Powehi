@@ -1,0 +1,19 @@
+[package]
+name              = "phoenix-ui-desktop"
+description       = "Desktop UI host primitives for Phoenix (clipboard, URLs, notifications, GPUI surface hooks)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+flub = { workspace = true }
+log  = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [ "Win32_Security_Credentials" ] }
+
+[lints]
+workspace = true
